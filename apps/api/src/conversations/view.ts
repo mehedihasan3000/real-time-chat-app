@@ -4,6 +4,7 @@ import {
   type ConversationSummary,
 } from "@chat/contracts";
 
+import { checkConversationCreateBlock, isBlockedByViewerOnly } from "../access/index.js";
 import type { BlockStore } from "../blocks/store.js";
 import type { BlockPredicate, ProfileStore } from "../profiles/store.js";
 import type { ConversationRecord } from "./store.js";
@@ -50,7 +51,7 @@ export async function toConversationSummary(
         avatar: null,
       };
 
-  const blockedByViewer = await deps.blockStore.hasBlocked(viewerUserId, peerId);
+  const blockedByViewer = await isBlockedByViewerOnly(viewerUserId, peerId, deps.blockStore);
 
   return {
     id: record.id,
@@ -94,8 +95,11 @@ export async function checkConversationPairEligibility(
     return { ok: false, reason: "SELF" };
   }
 
-  const requesterBlockedPeer = await deps.blockStore.hasBlocked(requesterUserId, peerUserId);
-  if (requesterBlockedPeer) {
+  const blockDecision = await checkConversationCreateBlock(requesterUserId, peerUserId, {
+    blockStore: deps.blockStore,
+    isBlocked: deps.isBlocked,
+  });
+  if (!blockDecision.allowed && blockDecision.reason === "BLOCKED_BY_REQUESTER") {
     return { ok: false, reason: "BLOCKED_BY_REQUESTER" };
   }
 
@@ -106,10 +110,7 @@ export async function checkConversationPairEligibility(
     return { ok: false, reason: "USER_UNAVAILABLE" };
   }
 
-  const peerBlockedRequester = deps.isBlocked
-    ? await deps.isBlocked(requesterUserId, peerUserId)
-    : await deps.blockStore.hasBlocked(peerUserId, requesterUserId);
-  if (peerBlockedRequester) {
+  if (!blockDecision.allowed) {
     return { ok: false, reason: "USER_UNAVAILABLE" };
   }
 

@@ -15,6 +15,7 @@ import {
   type UpdateReadProgressRequest,
 } from "@chat/contracts";
 
+import { checkReceiptExchangeAllowed } from "../access/index.js";
 import type { BlockStore } from "../blocks/store.js";
 import type { ConversationRecord } from "../conversations/store.js";
 import type { DeviceKeyStore } from "../keys/store.js";
@@ -119,20 +120,6 @@ export function calculateConversationUnreadCount(
   return computeUnreadCount(safeLatest, effectiveReadThrough);
 }
 
-async function isBilateralBlocked(
-  userA: string,
-  userB: string,
-  deps: Pick<ReceiptServiceDeps, "blockStore" | "isBlocked">,
-): Promise<boolean> {
-  if (deps.blockStore && (await deps.blockStore.isBlocked(userA, userB))) {
-    return true;
-  }
-  if (deps.isBlocked && (await deps.isBlocked(userA, userB))) {
-    return true;
-  }
-  return false;
-}
-
 export async function submitMessageReceipt(
   conversation: ConversationRecord,
   messageId: string,
@@ -197,7 +184,7 @@ export async function submitMessageReceipt(
   }
 
   // Bilateral block suppresses all new receipt recording/notifications silently (DEC-008).
-  if (await isBilateralBlocked(message.senderUserId, requesterUserId, deps)) {
+  if (!(await checkReceiptExchangeAllowed(message.senderUserId, requesterUserId, deps))) {
     return {
       ok: true,
       response: {

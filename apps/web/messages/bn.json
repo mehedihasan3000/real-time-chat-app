@@ -1126,6 +1126,7 @@
   "chatUi.thread.composerSend": "বার্তা পাঠান",
   "chatUi.thread.composerSending": "এনক্রিপ্ট ও পাঠানো হচ্ছে…",
   "chatUi.thread.composerBlockedNotice": "আপনি এই ব্যবহারকারীকে ব্লক করেছেন। পুরোনো ইতিহাস পড়া যাবে, তবে নতুন বার্তা পাঠানো বন্ধ আছে।",
+  "chatUi.thread.composerUnavailableNotice": "এই বার্তাটি এখন পৌঁছে দেওয়া যায়নি। পুরোনো ইতিহাস পড়া যাবে।",
   "chatUi.thread.composerReauthNotice": "নতুন বার্তা পাঠানোর আগে আপনার সেশন পুনরায় সাইন ইন করা প্রয়োজন।",
   "chatUi.thread.composerErrorEmpty": "পাঠানোর আগে একটি বার্তা লিখুন।",
   "chatUi.thread.composerErrorTooLong": "বার্তা সর্বোচ্চ {max} অক্ষরের মধ্যে হতে হবে।",
@@ -1145,6 +1146,14 @@
   "chatUi.thread.btnMarkPeerRead": "অপর প্রান্তের পঠিত রসিদ নিশ্চিত করুন",
   "chatUi.thread.btnToggleBlock": "ব্যবহারকারীকে ব্লক করুন",
   "chatUi.thread.btnUnblock": "ব্লক সরান",
+  "chatUi.thread.btnSimulatePeerUnavailable": "অপর প্রান্ত অনুপলব্ধ অনুকরণ করুন",
+  "chatUi.thread.btnClearPeerUnavailable": "অপর প্রান্তের প্রাপ্যতা পুনরুদ্ধার করুন",
   "chatUi.thread.outboxHeading": "আউটবক্স ও পাঠানোর অবস্থা",
-  "chatUi.thread.simulatedReplyText": "পেয়েছি! নিরাপদে ডিক্রিপ্ট হয়েছে — বাংলা ও English একসাথে <b>inert</b>।"
+  "chatUi.thread.simulatedReplyText": "পেয়েছি! নিরাপদে ডিক্রিপ্ট হয়েছে — বাংলা ও English একসাথে <b>inert</b>।",
+  "blocking.limitReachedTitle": "ব্লক তালিকার সীমা পূর্ণ হয়েছে",
+  "blocking.limitReachedDescription": "আপনি একসাথে সর্বোচ্চ {max} জন ব্যবহারকারীকে ব্লক করতে পারেন। নতুন কাউকে যোগ করার আগে একজনকে আনব্লক করুন।",
+  "blocking.blockerBadge": "আপনার দ্বারা ব্লক করা",
+  "blocking.unblockHint": "ব্লক সরালে অনুসন্ধান, বার্তা, উপস্থিতি, টাইপিং এবং নতুন রসিদ পুনরায় চালু হয়।",
+  "blocking.historyReadableNote": "পুরোনো কথোপকথনের ইতিহাস পড়া যাবে। এনক্রিপশন কী ও নিরাপত্তা নম্বর অপরিবর্তিত থাকে।",
+  "blocking.neutralUnavailableNote": "এই বার্তাটি এখন পৌঁছে দেওয়া যায়নি।"
 }

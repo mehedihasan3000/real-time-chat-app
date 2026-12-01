@@ -5,6 +5,7 @@ import {
   type MessageNewEvent,
 } from "@chat/contracts";
 
+import { checkMessageSendBlock } from "../access/index.js";
 import type { BlockStore } from "../blocks/store.js";
 import type { ConversationRecord } from "../conversations/store.js";
 import type { UserEligibilityLookup } from "../conversations/view.js";
@@ -116,14 +117,18 @@ export async function checkMessageSendEligibility(
     };
   }
 
-  // Check requester's own block list first so mutual blocks never create a peer oracle.
-  const requesterBlockedPeer = await deps.blockStore.hasBlocked(requesterUserId, peerUserId);
-  if (requesterBlockedPeer) {
+  // Evaluate bilateral block strictly server-side; requester's own block is checked
+  // first so mutual blocks never create a peer oracle (DEC-008, FR-PRIV-003).
+  const blockDecision = await checkMessageSendBlock(requesterUserId, peerUserId, {
+    blockStore: deps.blockStore,
+    isBlocked: deps.isBlocked,
+  });
+  if (!blockDecision.allowed && blockDecision.code === "BLOCKED") {
     return {
       ok: false,
-      status: 403,
-      code: "BLOCKED",
-      message: "You have blocked this user.",
+      status: blockDecision.status,
+      code: blockDecision.code,
+      message: blockDecision.message,
     };
   }
 
@@ -139,15 +144,12 @@ export async function checkMessageSendEligibility(
     };
   }
 
-  const peerBlockedRequester = deps.isBlocked
-    ? await deps.isBlocked(requesterUserId, peerUserId)
-    : await deps.blockStore.hasBlocked(peerUserId, requesterUserId);
-  if (peerBlockedRequester) {
+  if (!blockDecision.allowed) {
     return {
       ok: false,
-      status: 403,
-      code: "UNAVAILABLE",
-      message: "This message cannot be delivered right now.",
+      status: blockDecision.status,
+      code: blockDecision.code,
+      message: blockDecision.message,
     };
   }
 

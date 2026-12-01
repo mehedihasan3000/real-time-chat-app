@@ -1126,6 +1126,7 @@
   "chatUi.thread.composerSend": "Send message",
   "chatUi.thread.composerSending": "Encrypting & sending…",
   "chatUi.thread.composerBlockedNotice": "You blocked this person. Existing history remains readable, but sending new messages is disabled.",
+  "chatUi.thread.composerUnavailableNotice": "This message could not be delivered right now. Existing history remains readable.",
   "chatUi.thread.composerReauthNotice": "Your session requires sign-in before sending new messages.",
   "chatUi.thread.composerErrorEmpty": "Enter a message before sending.",
   "chatUi.thread.composerErrorTooLong": "Messages must be {max} characters or fewer.",
@@ -1145,6 +1146,14 @@
   "chatUi.thread.btnMarkPeerRead": "Confirm peer read receipt",
   "chatUi.thread.btnToggleBlock": "Block user",
   "chatUi.thread.btnUnblock": "Unblock user",
+  "chatUi.thread.btnSimulatePeerUnavailable": "Simulate peer unavailable",
+  "chatUi.thread.btnClearPeerUnavailable": "Restore peer availability",
   "chatUi.thread.outboxHeading": "Outbox & send status",
-  "chatUi.thread.simulatedReplyText": "Got it! Received and decrypted safely — বাংলা ও English একসাথে <b>inert</b>।"
+  "chatUi.thread.simulatedReplyText": "Got it! Received and decrypted safely — বাংলা ও English একসাথে <b>inert</b>।",
+  "blocking.limitReachedTitle": "Block list limit reached",
+  "blocking.limitReachedDescription": "You can block up to {max} users at a time. Unblock someone before adding another.",
+  "blocking.blockerBadge": "Blocked by you",
+  "blocking.unblockHint": "Unblocking restores discovery, messaging, presence, typing, and new receipts.",
+  "blocking.historyReadableNote": "Existing conversation history stays readable. Encryption keys and safety numbers remain unchanged.",
+  "blocking.neutralUnavailableNote": "This message could not be delivered right now."
 }

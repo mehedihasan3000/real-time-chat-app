@@ -82,6 +82,8 @@ interface LocalThreadState {
   peerStatus: PresenceState;
   peerTyping: boolean;
   peerTypingExpiresAt: string | null;
+  /** Server-side-only peer block flag (NEVER exposed on `ConversationSummary.blockedByViewer`). */
+  peerBlockedViewer: boolean;
   receiptsByMessageId: Map<string, MessageReceiptView>;
   idempotencyMap: Map<string, MessageSendResponse>;
 }
@@ -100,6 +102,8 @@ export interface LocalPreviewWorkspace {
     plaintext: string;
   }>;
   setConversationBlocked(conversationId: string, blocked: boolean): void;
+  setPeerUnavailable(conversationId: string, unavailable: boolean): void;
+  isPeerUnavailable(conversationId: string): boolean;
   setPeerStatus(conversationId: string, status: PresenceState): void;
   setPeerTyping(
     conversationId: string,
@@ -370,6 +374,7 @@ async function createSeededLocalWorkspace(): Promise<LocalPreviewWorkspace> {
         peerStatus: "online",
         peerTyping: false,
         peerTypingExpiresAt: null,
+        peerBlockedViewer: false,
         receiptsByMessageId: nusratReceipts,
         idempotencyMap: new Map(),
       },
@@ -401,6 +406,7 @@ async function createSeededLocalWorkspace(): Promise<LocalPreviewWorkspace> {
         peerStatus: "offline",
         peerTyping: false,
         peerTypingExpiresAt: null,
+        peerBlockedViewer: false,
         receiptsByMessageId: new Map(),
         idempotencyMap: new Map(),
       },
@@ -435,7 +441,8 @@ async function createSeededLocalWorkspace(): Promise<LocalPreviewWorkspace> {
     },
     async getConversationPresence(conversationId: string): Promise<ConversationPresenceResponse> {
       const thread = getThreadOrThrow(conversationId);
-      const visible = activitySharingEnabled && !thread.summary.blockedByViewer;
+      const bilaterallyBlocked = thread.summary.blockedByViewer || thread.peerBlockedViewer;
+      const visible = activitySharingEnabled && !bilaterallyBlocked;
       return {
         presence: {
           schemaVersion: PRESENCE_SCHEMA_VERSION,
@@ -457,7 +464,8 @@ async function createSeededLocalWorkspace(): Promise<LocalPreviewWorkspace> {
     ): Promise<TypingSignalResponse> {
       const thread = getThreadOrThrow(conversationId);
       const nowIso = new Date().toISOString();
-      const suppressed = !activitySharingEnabled || thread.summary.blockedByViewer;
+      const bilaterallyBlocked = thread.summary.blockedByViewer || thread.peerBlockedViewer;
+      const suppressed = !activitySharingEnabled || bilaterallyBlocked;
       return {
         typing: {
           schemaVersion: PRESENCE_SCHEMA_VERSION,
@@ -505,8 +513,10 @@ async function createSeededLocalWorkspace(): Promise<LocalPreviewWorkspace> {
       type: ReceiptSubmitType;
       deviceId: string;
     }): Promise<SubmitMessageReceiptResponse> {
-      getThreadOrThrow(input.conversationId);
-      const suppressedByPolicy = input.type === "read" && !readReceiptsEnabled;
+      const thread = getThreadOrThrow(input.conversationId);
+      const bilaterallyBlocked = thread.summary.blockedByViewer || thread.peerBlockedViewer;
+      const suppressedByPolicy =
+        bilaterallyBlocked || (input.type === "read" && !readReceiptsEnabled);
       return {
         accepted: !suppressedByPolicy,
         suppressedReason: suppressedByPolicy ? "policy" : null,
@@ -596,6 +606,10 @@ async function createSeededLocalWorkspace(): Promise<LocalPreviewWorkspace> {
       const thread = getThreadOrThrow(prepared.conversationId);
       if (thread.summary.blockedByViewer) {
         throw new MessageSendApiError(403, "BLOCKED", false, "failed");
+      }
+      if (thread.peerBlockedViewer) {
+        // Silent bilateral block: neutral generic error, zero ciphertext persisted (DEC-008).
+        throw new MessageSendApiError(403, "UNAVAILABLE", false, "failed");
       }
 
       const existing = thread.idempotencyMap.get(prepared.payload.clientMessageId);
@@ -743,6 +757,18 @@ async function createSeededLocalWorkspace(): Promise<LocalPreviewWorkspace> {
         thread.peerTypingExpiresAt = null;
       }
     },
+    setPeerUnavailable(conversationId: string, unavailable: boolean): void {
+      const thread = threads.get(conversationId);
+      if (!thread) return;
+      thread.peerBlockedViewer = unavailable;
+      if (unavailable) {
+        thread.peerTyping = false;
+        thread.peerTypingExpiresAt = null;
+      }
+    },
+    isPeerUnavailable(conversationId: string): boolean {
+      return threads.get(conversationId)?.peerBlockedViewer ?? false;
+    },
     setPeerStatus(conversationId: string, status: PresenceState): void {
       const thread = threads.get(conversationId);
       if (!thread) return;
@@ -797,7 +823,7 @@ async function createSeededLocalWorkspace(): Promise<LocalPreviewWorkspace> {
     },
     markPeerReadLatestOutgoing(conversationId: string): MessageReceiptView | null {
       const thread = threads.get(conversationId);
-      if (!thread) return null;
+      if (!thread || thread.summary.blockedByViewer || thread.peerBlockedViewer) return null;
       const outgoing = [...thread.messages]
         .reverse()
         .find((m) => m.item.senderUserId === LOCAL_PREVIEW_VIEWER_USER_ID);
