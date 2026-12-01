@@ -15,6 +15,7 @@ import {
   validateDisplayName,
   validateDisposition,
   validateKeyBackupLinkRequest,
+  validateKeyBackupUploadRequest,
   validateMessageSendRequest,
   validatePageLimit,
   validateReportCreate,
@@ -36,7 +37,11 @@ import {
   type DeviceListResponse,
   type DevicePublicKeysResponse,
   type DeviceRevocationResponse,
+  type KeyBackupDeleteResponse,
+  type KeyBackupDetailResponse,
   type KeyBackupLinkResponse,
+  type KeyBackupUploadResponse,
+  type KeyBackupVersionListResponse,
   type MessageReceiptDetailResponse,
   type MessageReceiptEvent,
   type MessageSendResponse,
@@ -72,6 +77,12 @@ import type {
   KeyBackupResource,
   ResourceLookup,
 } from "../authz/index.js";
+import {
+  MemoryKeyBackupStore,
+  toKeyBackupRecordView,
+  toKeyBackupVersionSummary,
+  type KeyBackupStore,
+} from "../key-backup/index.js";
 import {
   MemoryDeviceKeyStore,
   deviceSummaryView,
@@ -156,6 +167,7 @@ export interface ApiRouterOptions {
   userEligibilityLookup?: UserEligibilityLookup;
   callLookup?: ResourceLookup<CallResource>;
   keyBackupLookup?: ResourceLookup<KeyBackupResource>;
+  keyBackupStore?: KeyBackupStore;
   deviceKeyStore?: DeviceKeyStore;
   metrics?: MetricsRegistry;
   profileStore?: ProfileStore;
@@ -215,6 +227,7 @@ export function createApiRouter(options: ApiRouterOptions): Router {
     userEligibilityLookup,
     callLookup = denyNullCall,
     keyBackupLookup = denyNullBackup,
+    keyBackupStore = new MemoryKeyBackupStore(),
     deviceKeyStore = new MemoryDeviceKeyStore(),
     profileStore = new MemoryProfileStore(),
     isBlocked,
@@ -1256,27 +1269,137 @@ export function createApiRouter(options: ApiRouterOptions): Router {
     },
   );
 
-  // Key backup (DEC-003): owner-only, opaque ciphertext; placeholder reads.
-  router.get("/key-backups", auth, read, (request: PrincipalRequest, response: Response) => {
+  // Key backup (P2-17, DEC-003, FR-SEC-011/012): owner-only opaque encrypted archives
+  // with monotonic version retention; recovery key never enters server requests/stores.
+  router.get("/key-backups", auth, read, async (request: PrincipalRequest, response: Response) => {
     if (principalOrDenial(request, response)) return;
-    sendEmptyList(response, { items: [] });
+    response.setHeader("Cache-Control", "no-store");
+    if (findOperatorKey(request.query)) {
+      sendSafeError(response, 400, "INVALID_REQUEST", "Invalid query parameters.");
+      return;
+    }
+    const limit = validatePageLimit(request.query.limit);
+    if (!limit.ok) {
+      sendValidationFailure(response, limit);
+      return;
+    }
+    const requesterUserId = request.principal?.userId ?? "";
+    const listed = await keyBackupStore.listOwn(requesterUserId, limit.value);
+    const data: KeyBackupVersionListResponse = {
+      items: listed.items.map(toKeyBackupVersionSummary),
+      latestVersion: listed.latestVersion,
+      maxRetainedVersions: listed.maxRetainedVersions,
+    };
+    response.status(200).json(successEnvelope(data));
   });
   router.get(
     "/key-backups/:id",
     auth,
     read,
     async (request: PrincipalRequest, response: Response) => {
+      if (principalOrDenial(request, response)) return;
+      response.setHeader("Cache-Control", "no-store");
+      const requesterUserId = request.principal?.userId ?? "";
       const id = request.params.id as string | undefined;
-      const backup = id ? await keyBackupLookup(id) : null;
+      if (!id) {
+        sendSafeError(response, 404, "NOT_FOUND", "Resource not found.");
+        return;
+      }
+      const stored = await keyBackupStore.getOwn(requesterUserId, id);
+      if (stored) {
+        const data: KeyBackupDetailResponse = { backup: toKeyBackupRecordView(stored) };
+        response.status(200).json(successEnvelope(data));
+        return;
+      }
+      // Fallback to injected P1-08 authz lookup (fail-closed uniform 404 for strangers/missing).
+      const backup = await keyBackupLookup(id);
       const result: AuthzResult = canAccessKeyBackup(request.principal ?? null, backup);
       if (sendAuthzDenial(response, result)) return;
       sendEmptyList(response, { items: [] });
     },
   );
-  router.post("/key-backups", auth, sensitive, (request: PrincipalRequest, response: Response) => {
-    if (principalOrDenial(request, response)) return;
-    sendPlaceholder(response);
-  });
+  router.post(
+    "/key-backups",
+    auth,
+    sensitive,
+    async (request: PrincipalRequest, response: Response) => {
+      if (sensitiveOrDenial(request, response)) return;
+      response.setHeader("Cache-Control", "no-store");
+      if (findOperatorKey(request.body)) {
+        sendSafeError(response, 400, "INVALID_REQUEST", "Invalid request body.");
+        return;
+      }
+      const validated = validateKeyBackupUploadRequest(request.body ?? {});
+      if (!validated.ok) {
+        sendValidationFailure(response, validated);
+        return;
+      }
+      const requesterUserId = request.principal?.userId ?? "";
+      if (validated.value.manifest.userId !== requesterUserId) {
+        sendSafeError(
+          response,
+          403,
+          "FORBIDDEN",
+          "Backup manifest userId must match the authenticated account.",
+        );
+        return;
+      }
+      const device = await deviceKeyStore.getOwn(requesterUserId, validated.value.request.deviceId);
+      if (device && (device.status !== "active" || !device.isActive)) {
+        sendSafeError(
+          response,
+          403,
+          "DEVICE_REVOKED",
+          "A revoked device cannot upload encrypted key backups.",
+        );
+        return;
+      }
+      const uploaded = await keyBackupStore.upload(
+        requesterUserId,
+        validated.value.request,
+        validated.value.ciphertextBytes,
+        now(),
+      );
+      if (!uploaded.ok) {
+        sendSafeError(
+          response,
+          409,
+          "IDEMPOTENCY_CONFLICT",
+          uploaded.code === "VERSION_ROLLBACK"
+            ? "Backup archive version must be strictly greater than the latest stored version."
+            : "Backup identifier was reused with different encrypted content.",
+        );
+        return;
+      }
+      const data: KeyBackupUploadResponse = {
+        backup: toKeyBackupRecordView(uploaded.record),
+        prunedBackupIds: uploaded.prunedBackupIds,
+      };
+      response.status(uploaded.idempotent ? 200 : 201).json(successEnvelope(data));
+    },
+  );
+  router.delete(
+    "/key-backups/:id",
+    auth,
+    sensitive,
+    async (request: PrincipalRequest, response: Response) => {
+      if (sensitiveOrDenial(request, response)) return;
+      response.setHeader("Cache-Control", "no-store");
+      const requesterUserId = request.principal?.userId ?? "";
+      const id = request.params.id as string | undefined;
+      if (!id) {
+        sendSafeError(response, 404, "NOT_FOUND", "Resource not found.");
+        return;
+      }
+      const deleted = await keyBackupStore.deleteOwn(requesterUserId, id);
+      if (!deleted) {
+        sendSafeError(response, 404, "NOT_FOUND", "Resource not found.");
+        return;
+      }
+      const data: KeyBackupDeleteResponse = { deleted: true, backupId: id };
+      response.status(200).json(successEnvelope(data));
+    },
+  );
 
   // Blocks (DEC-008 §3/§6/§7, P2-16): private list, 50 max, silent to blocked user.
   router.get("/blocks", auth, read, async (request: PrincipalRequest, response: Response) => {

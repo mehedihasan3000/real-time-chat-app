@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ActionLink } from "@/components/ui/action-link";
 import { EncryptedOutboxFixtureShowcase } from "@/components/chat/encrypted-outbox-fixture";
 import { HistoryFixtureShowcase } from "@/components/chat/history-fixture";
+import { KeyRecoveryFixtureShowcase } from "@/components/chat/key-recovery-fixture";
 import { OfflineDeliveryFixtureShowcase } from "@/components/chat/offline-delivery-fixture";
 import { PresenceTypingFixtureShowcase } from "@/components/chat/presence-typing-fixture";
 import { ReceiveDecryptFixtureShowcase } from "@/components/chat/receive-decrypt-fixture";
@@ -164,6 +165,7 @@ export default function StatesPage() {
       <OfflineDeliveryFixtureShowcase />
       <ReceiptsUnreadFixtureShowcase />
       <PresenceTypingFixtureShowcase />
+      <KeyRecoveryFixtureShowcase />
     </div>
   );
 }

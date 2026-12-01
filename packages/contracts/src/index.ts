@@ -370,6 +370,31 @@ export {
 } from "./device-keys-v0.js";
 
 export {
+  KEY_BACKUP_ARCHIVE_MAX_BYTES,
+  KEY_BACKUP_FORBIDDEN_FIELDS,
+  KEY_BACKUP_IV_BYTES,
+  KEY_BACKUP_MANIFEST_MAX_BYTES,
+  KEY_BACKUP_MAX_RETAINED_VERSIONS,
+  KEY_BACKUP_SALT_BYTES,
+  KEY_BACKUP_SCHEMA_VERSION,
+  KEY_BACKUP_SHA256_BYTES,
+  validateKeyBackupManifest,
+  validateKeyBackupRecordView,
+  validateKeyBackupUploadRequest,
+  validateKeyBackupVersionListResponse,
+  validateKeyBackupVersionSummary,
+  type KeyBackupArchiveMessageRange,
+  type KeyBackupDeleteResponse,
+  type KeyBackupDetailResponse,
+  type KeyBackupManifest,
+  type KeyBackupRecordView,
+  type KeyBackupUploadRequest,
+  type KeyBackupUploadResponse,
+  type KeyBackupVersionListResponse,
+  type KeyBackupVersionSummary,
+} from "./key-backup-v0.js";
+
+export {
   DEFAULT_ACTIVITY_SHARING_ENABLED,
   PRESENCE_FORBIDDEN_FIELDS,
   PRESENCE_LEASE_TTL_MS,
