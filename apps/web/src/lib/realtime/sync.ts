@@ -337,11 +337,25 @@ export class ConversationCatchUpSynchronizer {
     }
   }
 
+  private hasConflictingSeq(messageId: string, seq: number, senderUserId: string): boolean {
+    const byId = this.itemsById.get(messageId);
+    if (byId && (byId.seq !== seq || byId.senderUserId !== senderUserId)) {
+      return true;
+    }
+    for (const item of this.itemsById.values()) {
+      if (item.seq === seq && item.messageId !== messageId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private async decryptSingleItem(
     rawItem: HistoryMessageItem | MessageNewEvent,
     device: DecryptCapableDevice | null,
   ): Promise<ReceivedTimelineMessage> {
     const result = await decryptReceivedEnvelope(device, rawItem, {
+      expectedConversationId: this.conversationId,
       peerUserId: rawItem.senderUserId,
       expectedPeerIdentityKey: this.expectedPeerIdentityKey,
       expectedPeerSenderKey: this.expectedPeerSenderKey,
@@ -407,6 +421,9 @@ export class ConversationCatchUpSynchronizer {
     }
     if (event.conversationId !== this.conversationId) {
       return { action: "wrong_conversation" };
+    }
+    if (this.hasConflictingSeq(event.messageId, event.seq, event.senderUserId)) {
+      return { action: "ignored" };
     }
     const preExisting = this.itemsById.get(event.messageId);
     if (preExisting && preExisting.kind === "decrypted") {
@@ -553,6 +570,9 @@ export class ConversationCatchUpSynchronizer {
       return { fresh: false, appliedNew: false, evidence: null };
     }
     if (rawItem.conversationId !== capturedConversationId) {
+      return { fresh: true, appliedNew: false, evidence: null };
+    }
+    if (this.hasConflictingSeq(rawItem.messageId, rawItem.seq, rawItem.senderUserId)) {
       return { fresh: true, appliedNew: false, evidence: null };
     }
 

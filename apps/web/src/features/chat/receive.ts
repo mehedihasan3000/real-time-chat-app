@@ -112,7 +112,8 @@ export type IngestMessageOutcome =
   | { applied: true; item: ReceivedTimelineMessage }
   | {
       applied: false;
-      reason: "invalid_envelope" | "wrong_conversation" | "duplicate" | "stale_context";
+      reason:
+        "invalid_envelope" | "wrong_conversation" | "duplicate" | "seq_conflict" | "stale_context";
       item?: ReceivedTimelineMessage;
     };
 
@@ -193,8 +194,20 @@ export class ReceiveMessageTimeline {
     // Deduplicate already-decrypted message IDs before re-invoking Olm so
     // duplicate live deliveries never overwrite valid plaintext with a replay error.
     const existing = this.itemsById.get(event.messageId);
-    if (existing && existing.kind === "decrypted") {
-      return { applied: false, reason: "duplicate", item: existing };
+    if (existing) {
+      if (existing.seq !== event.seq || existing.senderUserId !== event.senderUserId) {
+        return { applied: false, reason: "seq_conflict", item: existing };
+      }
+      if (existing.kind === "decrypted") {
+        return { applied: false, reason: "duplicate", item: existing };
+      }
+    }
+
+    // Reject conflicting duplicate seq for a different messageId (`P2-18`, `DEC-021` §5.1).
+    for (const candidate of this.itemsById.values()) {
+      if (candidate.seq === event.seq && candidate.messageId !== event.messageId) {
+        return { applied: false, reason: "seq_conflict", item: candidate };
+      }
     }
 
     const capturedEpoch = this.epoch;
@@ -203,6 +216,7 @@ export class ReceiveMessageTimeline {
     const device = this.device;
 
     const result = await decryptReceivedEnvelope(device, event, {
+      expectedConversationId: capturedConversationId,
       peerUserId: event.senderUserId,
       expectedPeerIdentityKey: this.expectedPeerIdentityKey,
       expectedPeerSenderKey: this.expectedPeerSenderKey,
@@ -219,8 +233,21 @@ export class ReceiveMessageTimeline {
     }
 
     const postAwaitExisting = this.itemsById.get(event.messageId);
-    if (postAwaitExisting && postAwaitExisting.kind === "decrypted") {
-      return { applied: false, reason: "duplicate", item: postAwaitExisting };
+    if (postAwaitExisting) {
+      if (
+        postAwaitExisting.seq !== event.seq ||
+        postAwaitExisting.senderUserId !== event.senderUserId
+      ) {
+        return { applied: false, reason: "seq_conflict", item: postAwaitExisting };
+      }
+      if (postAwaitExisting.kind === "decrypted") {
+        return { applied: false, reason: "duplicate", item: postAwaitExisting };
+      }
+    }
+    for (const candidate of this.itemsById.values()) {
+      if (candidate.seq === event.seq && candidate.messageId !== event.messageId) {
+        return { applied: false, reason: "seq_conflict", item: candidate };
+      }
     }
 
     const item: ReceivedTimelineMessage = result.ok

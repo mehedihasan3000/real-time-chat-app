@@ -1,14 +1,13 @@
-import { base64UrlDecode } from "../device/encoding.js";
 import {
   MAX_ENCRYPTED_ENVELOPE_BYTES,
   OLM_ENVELOPE_SCHEMA_VERSION,
   OLM_PROTOCOL_VERSION,
-  findEnvelopeForbiddenField,
   validateOlmEnvelopePayload,
   type OlmEncryptedEnvelope,
   type OlmMessageType,
   type OlmProtocolVersion,
 } from "../olm/envelope.js";
+import { base64UrlDecode } from "../device/encoding.js";
 import {
   OlmCryptoError,
   failureStateForCode,
@@ -17,6 +16,7 @@ import {
   type OlmFailureState,
 } from "../olm/errors.js";
 import type { OlmAccountDevice, OlmDecryptContext } from "../olm/session.js";
+import { inspectEnvelopeIntegrity } from "./integrity.js";
 
 /**
  * Cryptographic receive/decrypt envelope boundary (`P2-06`, `DEC-018`,
@@ -94,6 +94,13 @@ export type ReceivedMessageDecryptResult = DecryptedReceivedMessage | FailedRece
 
 export type DecryptCapableDevice = Pick<OlmAccountDevice, "deviceId" | "decryptEnvelope">;
 
+export interface ReceiveEnvelopeContext extends OlmDecryptContext {
+  /** Optional conversation binding to reject cross-conversation envelope transplants (`P2-18`). */
+  expectedConversationId?: string;
+  /** Optional sender binding to reject spoofed outer senderUserId metadata (`P2-18`). */
+  expectedSenderUserId?: string;
+}
+
 export function isRecoverableFailureState(state: OlmFailureState): boolean {
   return state === "missing-key" || state === "peer-key-blocked" || state === "crypto-unavailable";
 }
@@ -160,79 +167,17 @@ export function extractEnvelopeRecipientDeviceId(encryptedEnvelope: string): str
 export async function decryptReceivedEnvelope(
   device: DecryptCapableDevice | null | undefined,
   input: ReceivedEncryptedMessageInput,
-  context: OlmDecryptContext = {},
+  context: ReceiveEnvelopeContext = {},
 ): Promise<ReceivedMessageDecryptResult> {
-  const forbidden = findEnvelopeForbiddenField(input);
-  if (forbidden) {
-    return makeFailure(
-      input,
-      "FORBIDDEN_FIELD",
-      `Forbidden field "${forbidden}" present on received encrypted message record.`,
-    );
+  const integrity = inspectEnvelopeIntegrity(input, {
+    expectedConversationId: context.expectedConversationId,
+    expectedSenderUserId: context.expectedSenderUserId,
+  });
+  if (!integrity.ok) {
+    return makeFailure(input, integrity.code, integrity.message);
   }
 
-  if (input.schemaVersion !== OLM_ENVELOPE_SCHEMA_VERSION) {
-    return makeFailure(
-      input,
-      "UNSUPPORTED_PROTOCOL_VERSION",
-      `Unsupported message schemaVersion: ${String(input.schemaVersion)}.`,
-    );
-  }
-
-  if (input.protocolVersion !== OLM_PROTOCOL_VERSION) {
-    return makeFailure(
-      input,
-      "UNSUPPORTED_PROTOCOL_VERSION",
-      `Unsupported or downgraded E2EE protocol version: ${String(input.protocolVersion)}.`,
-    );
-  }
-
-  if (typeof input.encryptedEnvelope !== "string" || input.encryptedEnvelope.length === 0) {
-    return makeFailure(input, "TAMPERED_ENVELOPE", "Encrypted envelope bytes are missing.");
-  }
-
-  let decodedBytes: Uint8Array;
-  try {
-    decodedBytes = base64UrlDecode(input.encryptedEnvelope);
-  } catch {
-    return makeFailure(input, "TAMPERED_ENVELOPE", "Encrypted envelope is not valid base64url.");
-  }
-
-  if (decodedBytes.byteLength === 0) {
-    return makeFailure(input, "TAMPERED_ENVELOPE", "Encrypted envelope is empty.");
-  }
-  if (decodedBytes.byteLength > MAX_ENCRYPTED_ENVELOPE_BYTES) {
-    return makeFailure(
-      input,
-      "PAYLOAD_TOO_LARGE",
-      `Decoded encrypted envelope (${decodedBytes.byteLength} bytes) exceeds 16 KiB limit.`,
-    );
-  }
-
-  let parsedInner: unknown;
-  try {
-    parsedInner = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(decodedBytes));
-  } catch {
-    return makeFailure(
-      input,
-      "TAMPERED_ENVELOPE",
-      "Encrypted envelope inner JSON payload is corrupted or truncated.",
-    );
-  }
-
-  const innerResult = validateOlmEnvelopePayload(parsedInner);
-  if (!innerResult.ok) {
-    return makeFailure(input, innerResult.code, innerResult.message);
-  }
-
-  const inner = innerResult.value;
-  if (inner.senderDeviceId !== input.senderDeviceId) {
-    return makeFailure(
-      input,
-      "TAMPERED_ENVELOPE",
-      "Outer senderDeviceId does not match authenticated inner Olm envelope header.",
-    );
-  }
+  const inner = integrity.header;
 
   if (!device) {
     return makeFailure(

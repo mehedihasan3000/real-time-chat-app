@@ -14,6 +14,7 @@ import {
 import { decryptReceivedEnvelope, type DecryptCapableDevice } from "@chat/crypto";
 
 import { errorCopyFor, type ErrorCopy } from "../../i18n/errors";
+import { inspectTimelineGaps, mergeOrderedTimelineMessages } from "./ordering";
 import type { ReceivedTimelineMessage } from "./receive";
 
 /**
@@ -218,26 +219,7 @@ export function mergeHistoryMessages(
   incoming: readonly ReceivedTimelineMessage[],
   expectedConversationId?: string,
 ): ReceivedTimelineMessage[] {
-  const byId = new Map<string, ReceivedTimelineMessage>();
-
-  const accept = (item: ReceivedTimelineMessage) => {
-    if (expectedConversationId && item.conversationId !== expectedConversationId) {
-      return;
-    }
-    const prev = byId.get(item.messageId);
-    if (prev && prev.kind === "decrypted" && item.kind !== "decrypted") {
-      return;
-    }
-    byId.set(item.messageId, item);
-  };
-
-  for (const item of existing) accept(item);
-  for (const item of incoming) accept(item);
-
-  return [...byId.values()].sort((a, b) => {
-    if (a.seq !== b.seq) return a.seq - b.seq;
-    return a.messageId.localeCompare(b.messageId);
-  });
+  return mergeOrderedTimelineMessages(existing, incoming, { expectedConversationId });
 }
 
 /**
@@ -245,16 +227,7 @@ export function mergeHistoryMessages(
  * (e.g. permanent write-abort gaps or catch-up triggers).
  */
 export function findSequenceGaps(items: readonly Pick<ReceivedTimelineMessage, "seq">[]): number[] {
-  const seqs = [...new Set(items.map((item) => item.seq))].sort((a, b) => a - b);
-  const missing: number[] = [];
-  for (let i = 1; i < seqs.length; i += 1) {
-    const prev = seqs[i - 1]!;
-    const curr = seqs[i]!;
-    for (let s = prev + 1; s < curr; s += 1) {
-      missing.push(s);
-    }
-  }
-  return missing;
+  return inspectTimelineGaps(items).missingInternalSeqs;
 }
 
 export interface HistoryPageFailure {
@@ -489,6 +462,7 @@ export class HistoryController {
     device: DecryptCapableDevice | null,
   ): Promise<ReceivedTimelineMessage> {
     const result = await decryptReceivedEnvelope(device, item, {
+      expectedConversationId: this.conversationId,
       peerUserId: item.senderUserId,
       expectedPeerIdentityKey: this.expectedPeerIdentityKey,
       expectedPeerSenderKey: this.expectedPeerSenderKey,
