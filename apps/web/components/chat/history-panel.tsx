@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReceiptStage } from "@chat/contracts";
 import Link from "next/link";
 
 import { ActionButton } from "@/components/ui/action-button";
@@ -15,6 +16,9 @@ interface HistoryPanelProps {
   onLoadOlder?: () => void;
   onRetry?: () => void;
   onRetryOlder?: () => void;
+  currentUserId?: string;
+  peerDisplayName?: string;
+  receiptStages?: ReadonlyMap<string, ReceiptStage>;
 }
 
 /**
@@ -25,7 +29,15 @@ interface HistoryPanelProps {
  * `key-unavailable`, and paginated `ready` states without hiding or clearing
  * already-decrypted messages on older-page transient failures.
  */
-export function HistoryPanel({ state, onLoadOlder, onRetry, onRetryOlder }: HistoryPanelProps) {
+export function HistoryPanel({
+  state,
+  onLoadOlder,
+  onRetry,
+  onRetryOlder,
+  currentUserId,
+  peerDisplayName,
+  receiptStages,
+}: HistoryPanelProps) {
   const { t } = useI18n();
 
   if (state.status === "idle" || state.status === "loading") {
@@ -210,6 +222,9 @@ export function HistoryPanel({ state, onLoadOlder, onRetry, onRetryOlder }: Hist
         items={state.items}
         ariaLabel={t("history.listLabel")}
         emptyMessage={t("history.emptyTitle")}
+        currentUserId={currentUserId}
+        peerDisplayName={peerDisplayName}
+        receiptStages={receiptStages}
       />
     </div>
   );

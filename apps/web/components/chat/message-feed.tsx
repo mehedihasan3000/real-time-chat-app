@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReceiptStage } from "@chat/contracts";
 import Link from "next/link";
 
 import {
@@ -14,11 +15,14 @@ interface ReceivedMessageFeedProps {
   items: readonly ReceivedTimelineMessage[];
   ariaLabel: string;
   emptyMessage: string;
+  currentUserId?: string;
+  peerDisplayName?: string;
+  receiptStages?: ReadonlyMap<string, ReceiptStage>;
 }
 
 /**
- * Accessible, strictly inert message renderer (`P2-06`, `FR-CHAT-013`, `FR-CHAT-014`,
- * `NFR-REC-002`, `FR-SEC-013`).
+ * Accessible, strictly inert message renderer (`P2-06`, `P2-13`, `FR-CHAT-013`,
+ * `FR-CHAT-014`, `NFR-REC-002`, `FR-SEC-013`).
  *
  * - Decrypted plaintext is rendered strictly as a React text node (`{vm.text}`),
  *   never via `dangerouslySetInnerHTML`, `innerHTML`, or untrusted URL attributes.
@@ -27,7 +31,14 @@ interface ReceivedMessageFeedProps {
  * - Decryption failures render explicit localized placeholders with `data-receipt-eligible="false"`
  *   and never display an empty bubble or misleading delivered/read indicator.
  */
-export function ReceivedMessageFeed({ items, ariaLabel, emptyMessage }: ReceivedMessageFeedProps) {
+export function ReceivedMessageFeed({
+  items,
+  ariaLabel,
+  emptyMessage,
+  currentUserId,
+  peerDisplayName,
+  receiptStages,
+}: ReceivedMessageFeedProps) {
   const { t, formatDateTime } = useI18n();
 
   if (items.length === 0) {
@@ -42,12 +53,30 @@ export function ReceivedMessageFeed({ items, ariaLabel, emptyMessage }: Received
     <ol className={styles.list} aria-label={ariaLabel} data-testid="receive-message-feed">
       {items.map((item) => {
         const vm = toReceivedMessageViewModel(item, t, formatDateTime);
-        const itemClass =
+        const isOutgoing = Boolean(currentUserId && vm.senderUserId === currentUserId);
+        const receiptStage =
+          isOutgoing && vm.kind === "decrypted" ? receiptStages?.get(vm.messageId) : undefined;
+        const receiptLabel =
+          receiptStage === "read"
+            ? t("chatUi.thread.receiptRead")
+            : receiptStage === "delivered"
+              ? t("chatUi.thread.receiptDelivered")
+              : receiptStage === "sent"
+                ? t("chatUi.thread.receiptSent")
+                : null;
+        const authorLabel = currentUserId
+          ? isOutgoing
+            ? t("chatUi.thread.authorYou")
+            : (peerDisplayName ?? null)
+          : null;
+
+        const baseItemClass =
           vm.tone === "danger"
             ? `${styles.item} ${styles.itemDanger}`
             : vm.tone === "warning"
               ? `${styles.item} ${styles.itemWarning}`
               : styles.item;
+        const itemClass = isOutgoing ? `${baseItemClass} ${styles.itemOutgoing}` : baseItemClass;
         const pillClass =
           vm.tone === "danger"
             ? `${styles.statusPill} ${styles.pillDanger}`
@@ -61,11 +90,24 @@ export function ReceivedMessageFeed({ items, ariaLabel, emptyMessage }: Received
             className={itemClass}
             data-testid={`received-message-${vm.messageId}`}
             data-message-kind={vm.kind}
+            data-message-direction={isOutgoing ? "outgoing" : "incoming"}
+            data-receipt-stage={receiptStage ?? "none"}
             data-failure-state={vm.failureState ?? "none"}
             data-receipt-eligible={String(vm.canEmitDeliveryReceipt)}
           >
             <div className={styles.itemHeader}>
-              <span className={pillClass}>{vm.statusBadge}</span>
+              <div className={styles.headerBadges}>
+                {authorLabel ? <span className={styles.authorName}>{authorLabel}</span> : null}
+                <span className={pillClass}>{vm.statusBadge}</span>
+                {receiptLabel ? (
+                  <span
+                    className={styles.receiptPill}
+                    data-testid={`message-receipt-${vm.messageId}`}
+                  >
+                    {receiptLabel}
+                  </span>
+                ) : null}
+              </div>
               <p className={styles.meta}>{vm.metaLabel}</p>
             </div>
 

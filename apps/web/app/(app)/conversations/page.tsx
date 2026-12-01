@@ -1,24 +1,20 @@
 "use client";
 
-import Link from "next/link";
-
+import { ConversationListWorkspace } from "@/components/chat/conversation-list-workspace";
 import { ActionLink } from "@/components/ui/action-link";
-import { GeneratedAvatar } from "@/components/ui/avatar";
-import { PageHeader } from "@/components/ui/page-header";
-import { PlaceholderNotice } from "@/components/ui/placeholder-notice";
-import { PhotoFrame } from "@/components/ui/photo-frame";
 import { PressedFlower } from "@/components/ui/motif";
+import { PageHeader } from "@/components/ui/page-header";
+import { PhotoFrame } from "@/components/ui/photo-frame";
+import { PlaceholderNotice } from "@/components/ui/placeholder-notice";
 import { StatePanel } from "@/components/ui/state-panel";
-import surface from "@/components/ui/surface.module.css";
-import { sampleConversation } from "@/lib/preview-data";
+import { SAMPLE_CONVERSATION_ID } from "@/src/features/chat";
 import { DocumentTitle } from "@/src/i18n/document-title";
 import { useI18n } from "@/src/i18n/provider";
 
 import styles from "./conversations.module.css";
 
 export default function ConversationsPage() {
-  const { t, formatDateTime, timeZone } = useI18n();
-  const lastMessage = sampleConversation.messages[sampleConversation.messages.length - 1];
+  const { t } = useI18n();
 
   return (
     <div className="u-stack">
@@ -40,6 +36,8 @@ export default function ConversationsPage() {
 
       <div className={styles.layout}>
         <div className={styles.mainColumn}>
+          <ConversationListWorkspace />
+
           <section className={styles.empty} aria-labelledby="empty-conversations-title">
             <PressedFlower className={styles.flower} />
             <p className={styles.emptyEyebrow}>{t("conversations.emptyEyebrow")}</p>
@@ -50,48 +48,6 @@ export default function ConversationsPage() {
             <ActionLink href="/search" variant="secondary">
               {t("common.searchByUsername")}
             </ActionLink>
-          </section>
-
-          <section className={surface.card} aria-labelledby="sample-conversations-title">
-            <div className={surface.cardHeader}>
-              <div>
-                <h2 className={surface.cardTitle} id="sample-conversations-title">
-                  {t("conversations.sampleTitle")}
-                </h2>
-                <p className={surface.cardDescription}>{t("conversations.sampleDescription")}</p>
-                <p className={surface.hint} style={{ marginTop: "var(--space-2)" }}>
-                  {t("time.displayTimeZone", { timezone: timeZone })}
-                </p>
-              </div>
-              <span className={surface.badge}>{t("common.sample")}</span>
-            </div>
-
-            <Link
-              className={styles.conversationRow}
-              href={`/conversations/${sampleConversation.id}`}
-            >
-              <GeneratedAvatar
-                userId={sampleConversation.participant.userId}
-                name={sampleConversation.participant.name}
-                size="md"
-              />
-              <span className={styles.rowCopy}>
-                <span className={styles.rowName}>{sampleConversation.participant.name}</span>
-                <span className={styles.rowSnippet}>
-                  {lastMessage ? t(lastMessage.bodyKey) : null}
-                </span>
-              </span>
-              <span className={styles.rowMeta}>
-                {t("conversations.rowMeta", {
-                  time: lastMessage
-                    ? formatDateTime(lastMessage.sentAt, {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })
-                    : "",
-                })}
-              </span>
-            </Link>
           </section>
         </div>
 
@@ -109,7 +65,7 @@ export default function ConversationsPage() {
             {t("conversations.sideTitle")}
           </h2>
           <p className={styles.sideBody}>{t("conversations.sideBody")}</p>
-          <ActionLink href={`/conversations/${sampleConversation.id}`} variant="secondary">
+          <ActionLink href={`/conversations/${SAMPLE_CONVERSATION_ID}`} variant="secondary">
             {t("common.openSampleThread")}
           </ActionLink>
           <p className={styles.sideNote}>{t("conversations.sideNote")}</p>
