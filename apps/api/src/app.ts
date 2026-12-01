@@ -43,6 +43,7 @@ export interface CreateAppOptions {
   userEligibilityLookup?: import("./conversations/view.js").UserEligibilityLookup;
   callLookup?: ResourceLookup<CallResource>;
   keyBackupLookup?: ResourceLookup<KeyBackupResource>;
+  keyBackupStore?: import("./key-backup/store.js").KeyBackupStore;
   deviceKeyStore?: import("./keys/store.js").DeviceKeyStore;
   profileStore?: import("./profiles/store.js").ProfileStore;
   isBlocked?: import("./profiles/store.js").BlockPredicate;
@@ -121,6 +122,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
     userEligibilityLookup: options.userEligibilityLookup,
     callLookup: options.callLookup,
     keyBackupLookup: options.keyBackupLookup,
+    keyBackupStore: options.keyBackupStore,
     deviceKeyStore: options.deviceKeyStore,
     profileStore: options.profileStore,
     isBlocked: options.isBlocked,
