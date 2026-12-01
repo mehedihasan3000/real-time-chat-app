@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import {
+  HISTORY_PAGE_MAX,
   MESSAGE_ALLOWED_PROTOCOL_VERSION,
   MESSAGE_SCHEMA_VERSION,
   isDeviceId,
@@ -207,6 +208,9 @@ export class MemoryMessageStore implements MessageStore {
   }
 
   async submitDurable(input: SubmitMessageInput): Promise<MessageCommitResult> {
+    if (input.protocolVersion !== MESSAGE_ALLOWED_PROTOCOL_VERSION) {
+      throw new Error(`Unsupported message protocolVersion: ${String(input.protocolVersion)}`);
+    }
     const payloadHash = computeMessagePayloadHash(input);
     const idemKey = idempotencyKeyString(
       input.senderUserId,
@@ -333,8 +337,8 @@ export class MemoryMessageStore implements MessageStore {
   }
 
   async queryHistoryPage(input: HistoryPageQueryInput): Promise<HistoryPageQueryResult> {
-    if (!Number.isInteger(input.limit) || input.limit < 1) {
-      throw new Error("History query limit must be a positive integer.");
+    if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > HISTORY_PAGE_MAX) {
+      throw new Error(`History query limit must be an integer in 1..${HISTORY_PAGE_MAX}.`);
     }
     const allForConversation = [...this.byId.values()].filter(
       (r) => r.conversationId === input.conversationId,
@@ -492,6 +496,9 @@ export class MongoMessageStore implements MessageStore {
   }
 
   async submitDurable(input: SubmitMessageInput): Promise<MessageCommitResult> {
+    if (input.protocolVersion !== MESSAGE_ALLOWED_PROTOCOL_VERSION) {
+      throw new Error(`Unsupported message protocolVersion: ${String(input.protocolVersion)}`);
+    }
     const payloadHash = computeMessagePayloadHash(input);
     const idempotencyFilter = {
       senderUserId: input.senderUserId,
@@ -593,13 +600,16 @@ export class MongoMessageStore implements MessageStore {
   }
 
   async listByConversation(conversationId: string): Promise<MessageRecord[]> {
-    const docs = await this.collection.find({ conversationId }).sort({ seq: 1 }).toArray();
+    const docs = await this.collection
+      .find({ conversationId }, { readConcern: MESSAGE_READ_CONCERN })
+      .sort({ seq: 1 })
+      .toArray();
     return docs.map(fromMongoMessageDoc);
   }
 
   async queryHistoryPage(input: HistoryPageQueryInput): Promise<HistoryPageQueryResult> {
-    if (!Number.isInteger(input.limit) || input.limit < 1) {
-      throw new Error("History query limit must be a positive integer.");
+    if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > HISTORY_PAGE_MAX) {
+      throw new Error(`History query limit must be an integer in 1..${HISTORY_PAGE_MAX}.`);
     }
 
     const applySortAndLimit = async (

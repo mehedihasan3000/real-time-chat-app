@@ -39,16 +39,20 @@ export async function fetchConversationHistoryPage(
     afterSeq: input.query.after?.seq ?? null,
   });
 
-  // Defensive deduplication by messageId and strict ascending server seq order.
-  const deduped = new Map<string, MessageRecord>();
+  // Defensive deduplication by messageId AND server seq, enforcing strict ascending seq order.
+  const dedupedById = new Map<string, MessageRecord>();
+  const seenSeqs = new Set<number>();
   for (const record of result.items) {
     if (record.conversationId !== input.conversationId) continue;
-    if (!deduped.has(record.id)) {
-      deduped.set(record.id, record);
+    if (!Number.isSafeInteger(record.seq) || record.seq < 1) continue;
+    if (dedupedById.has(record.id) || seenSeqs.has(record.seq)) {
+      continue;
     }
+    dedupedById.set(record.id, record);
+    seenSeqs.add(record.seq);
   }
 
-  const orderedAsc = [...deduped.values()].sort((a, b) => a.seq - b.seq);
+  const orderedAsc = [...dedupedById.values()].sort((a, b) => a.seq - b.seq);
   const items: HistoryMessageItem[] = orderedAsc.map(toHistoryMessageItem);
 
   let nextCursor: string | null = null;
