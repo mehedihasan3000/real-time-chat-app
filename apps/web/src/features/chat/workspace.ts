@@ -25,6 +25,13 @@ import {
 import type { OutboxStorageAdapter } from "../../lib/outbox/storage";
 import type { RealtimeClientSnapshot, RealtimeConnectionStatus } from "../../lib/realtime/client";
 import {
+  HttpBlockingClient,
+  parseBlockEventEnvelope,
+  resolveConversationBlockViewState,
+  type BlockingClient,
+  type ConversationBlockViewState,
+} from "../blocking";
+import {
   HttpPresenceClient,
   PresenceAndTypingController,
   parsePresenceUpdateEventEnvelope,
@@ -433,6 +440,35 @@ export class ConversationListController {
     this.emit();
   }
 
+  /**
+   * Apply a blocker-scoped Socket.IO `"block:created"` or `"block:removed"`
+   * event to update local list rows immediately across the blocker's tabs (`DEC-008` §6).
+   */
+  applyBlockSocketEvent(rawPayload: unknown): boolean {
+    if (this.disposed) return false;
+    const event = parseBlockEventEnvelope(rawPayload);
+    if (!event) return false;
+    let changed = false;
+    for (const [conversationId, item] of this.itemsById.entries()) {
+      if (item.conversation.peer.userId === event.blockedUserId) {
+        this.itemsById.set(conversationId, {
+          ...item,
+          conversation: {
+            ...item.conversation,
+            blockedByViewer: event.blocked,
+          },
+          peerStatus: event.blocked ? "unknown" : item.peerStatus,
+          peerTyping: event.blocked ? false : item.peerTyping,
+        });
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.emit();
+    }
+    return changed;
+  }
+
   dispose(): void {
     this.disposed = true;
     this.epoch += 1;
@@ -463,6 +499,7 @@ export interface ConversationThreadTransport {
   sender: PreparedMessageSender;
   receipts: ThreadReceiptsTransport;
   presence: PresenceClient;
+  blocking?: BlockingClient;
 }
 
 export interface ConversationThreadControllerOptions {
@@ -499,6 +536,7 @@ export interface ConversationThreadSnapshot {
   headerErrorCopy: ErrorCopy | null;
   composeAllowed: boolean;
   composeBlockedReason: "blocked" | "reauth_required" | "not_ready" | null;
+  blockViewState: ConversationBlockViewState;
   history: HistoryViewState;
   timelineItems: readonly ReceivedTimelineMessage[];
   outbox: OutboxSnapshot;
@@ -742,7 +780,15 @@ export class ConversationThreadController {
     const timelineItems = this.getMergedTimelineItems();
     const history = this.computeEffectiveHistoryState(rawHistory, timelineItems);
     const receipts = this.receiptsController.getSnapshot();
-    const presence = this.presenceController.getSnapshot();
+    const rawPresence = this.presenceController.getSnapshot();
+    const presence = this.conversation?.blockedByViewer
+      ? {
+          ...rawPresence,
+          peerStatus: "unknown" as const,
+          peerTyping: false,
+          peerTypingExpiresAt: null,
+        }
+      : rawPresence;
     const outbox = this.outboxCoordinator.getSnapshot();
 
     let composeBlockedReason: ConversationThreadSnapshot["composeBlockedReason"] = null;
@@ -754,6 +800,21 @@ export class ConversationThreadController {
       composeBlockedReason = "blocked";
     }
 
+    let lastSendErrorCode: ErrorCode | null = null;
+    for (let idx = outbox.entriesForActiveConversation.length - 1; idx >= 0; idx -= 1) {
+      const entry = outbox.entriesForActiveConversation[idx];
+      if (entry && entry.status === "failed" && entry.errorCode) {
+        if (entry.errorCode === "UNAVAILABLE" || entry.errorCode === "BLOCKED") {
+          lastSendErrorCode = entry.errorCode;
+          break;
+        }
+      }
+    }
+    const blockViewState = resolveConversationBlockViewState({
+      blockedByViewer: this.conversation?.blockedByViewer ?? false,
+      lastSendErrorCode,
+    });
+
     return {
       accountId: this.accountId,
       conversationId: this.conversationId,
@@ -762,6 +823,7 @@ export class ConversationThreadController {
       headerErrorCopy: this.headerErrorCopy,
       composeAllowed: composeBlockedReason === null,
       composeBlockedReason,
+      blockViewState,
       history,
       timelineItems,
       outbox,
@@ -1149,7 +1211,44 @@ export class ConversationThreadController {
     if (blocked) {
       this.presenceController.handleTransportDisconnect();
     }
+    void this.presenceController.loadInitialState();
     this.emit();
+  }
+
+  async refreshPresence(): Promise<void> {
+    if (this.disposed) return;
+    await this.presenceController.loadInitialState();
+    this.emit();
+  }
+
+  async blockPeer(): Promise<{ ok: boolean }> {
+    if (this.disposed || !this.conversation) return { ok: false };
+    const peerUserId = this.conversation.peer.userId;
+    if (this.transport.blocking) {
+      await this.transport.blocking.blockUser(peerUserId);
+    }
+    this.setBlockedByViewer(true);
+    return { ok: true };
+  }
+
+  async unblockPeer(): Promise<{ ok: boolean }> {
+    if (this.disposed || !this.conversation) return { ok: false };
+    const peerUserId = this.conversation.peer.userId;
+    if (this.transport.blocking) {
+      await this.transport.blocking.unblockUser(peerUserId);
+    }
+    this.setBlockedByViewer(false);
+    return { ok: true };
+  }
+
+  applyBlockSocketEvent(rawPayload: unknown): boolean {
+    if (this.disposed || !this.conversation) return false;
+    const event = parseBlockEventEnvelope(rawPayload);
+    if (!event || event.blockedUserId !== this.conversation.peer.userId) {
+      return false;
+    }
+    this.setBlockedByViewer(event.blocked);
+    return true;
   }
 
   setRealtimeSnapshot(snapshot: RealtimeClientSnapshot): void {
@@ -1326,6 +1425,7 @@ export function createHttpConversationWorkspaceTransport(options: HttpWorkspaceT
   sendClient: MessageSendClient;
   receiptsClient: ReceiptsClient;
   presenceClient: HttpPresenceClient;
+  blockingClient: HttpBlockingClient;
 } {
   const conversationsClient = new ConversationsClient({
     apiOrigin: options.apiOrigin,
@@ -1358,6 +1458,11 @@ export function createHttpConversationWorkspaceTransport(options: HttpWorkspaceT
     getToken: options.getToken,
     fetchImpl: options.fetchImpl,
   });
+  const blockingClient = new HttpBlockingClient({
+    apiOrigin: options.apiOrigin,
+    getToken: options.getToken,
+    fetchImpl: options.fetchImpl,
+  });
 
   const listTransport: ConversationListTransport = {
     listConversations: (opts) => conversationsClient.list(opts),
@@ -1372,6 +1477,7 @@ export function createHttpConversationWorkspaceTransport(options: HttpWorkspaceT
     sender: sendClient,
     receipts: receiptsClient,
     presence: presenceClient,
+    blocking: blockingClient,
   };
 
   return {
@@ -1382,6 +1488,7 @@ export function createHttpConversationWorkspaceTransport(options: HttpWorkspaceT
     sendClient,
     receiptsClient,
     presenceClient,
+    blockingClient,
   };
 }
 

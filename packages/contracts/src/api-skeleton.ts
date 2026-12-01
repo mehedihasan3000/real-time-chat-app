@@ -280,6 +280,8 @@ export const PUBLIC_FIELDS = {
   keyBackupSummary: ["id"],
   blockList: ["items"],
   blockSummary: ["blockedUserId"],
+  blockRemove: ["removed"],
+  blockStateEvent: ["schemaVersion", "blockedUserId", "blocked", "updatedAt"],
   reportList: ["items"],
   reportSummary: ["reportId", "status"],
   ready: ["ready", "service"],

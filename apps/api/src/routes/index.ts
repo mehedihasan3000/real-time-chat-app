@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from "express";
 
 import {
+  BLOCK_SCHEMA_VERSION,
   PRESENCE_SCHEMA_VERSION,
   failureEnvelope,
   successEnvelope,
@@ -24,6 +25,7 @@ import {
   validateUpdateReceiptPreferencesRequest,
   validateUsername,
   type ActivityPreferencesView,
+  type BlockStateEvent,
   type ConversationCreateResponse,
   type ConversationDetailResponse,
   type ConversationListResponse,
@@ -121,9 +123,11 @@ import {
   computePresenceBroadcastsForUser,
   getConversationPeerPresence,
   handleConversationTypingSignal,
+  isPresenceVisibleBetween,
   toActivityPreferencesView,
   type PresenceStore,
 } from "../presence/index.js";
+import { checkDiscoveryPairAllowed, isBilateralBlockActive } from "../access/index.js";
 import { findOperatorKey } from "../security/input.js";
 
 /**
@@ -166,6 +170,7 @@ export interface ApiRouterOptions {
   presenceStore?: PresenceStore;
   onPresenceUpdated?: (event: PresenceUpdateEvent, peerUserId: string) => Promise<void> | void;
   onTypingUpdated?: (event: TypingUpdateEvent, peerUserId: string) => Promise<void> | void;
+  onBlockStateChanged?: (blockerUserId: string, event: BlockStateEvent) => Promise<void> | void;
   now?: () => Date;
 }
 
@@ -220,9 +225,9 @@ export function createApiRouter(options: ApiRouterOptions): Router {
     presenceStore = new InMemoryPresenceStore(),
     onPresenceUpdated,
     onTypingUpdated,
+    onBlockStateChanged,
     now = () => new Date(),
   } = options;
-  const blockedBetween: BlockPredicate = isBlocked ?? ((a, b) => blockStore.isBlocked(a, b));
   const effectiveConversationLookup: ResourceLookup<ConversationResource> = async (id: string) => {
     const stored = await conversationStore.getById(id);
     if (stored) return stored;
@@ -315,24 +320,44 @@ export function createApiRouter(options: ApiRouterOptions): Router {
     },
   );
 
-  // Discovery (FR-PROF-004 / DEC-020): exact normalized username only.
-  // Blocked pairs are omitted; nonexistent usernames get the same neutral
-  // empty result. No prefix/email lookup exists.
+  // Discovery (FR-PROF-004 / DEC-020 / DEC-008): exact normalized username only.
+  // Blocked pairs and ineligible accounts are omitted; nonexistent usernames get
+  // the same neutral empty result. No prefix/email lookup exists.
   router.get("/discovery", auth, read, async (request: PrincipalRequest, response: Response) => {
     if (principalOrDenial(request, response)) return;
+    response.setHeader("Cache-Control", "no-store");
+    if (findOperatorKey(request.query)) {
+      sendSafeError(response, 400, "INVALID_REQUEST", "Invalid query parameters.");
+      return;
+    }
     const username = validateDiscoveryUsername(request.query.username);
     if (!username.ok) {
       sendValidationFailure(response, username);
       return;
     }
+    const requesterUserId = request.principal?.userId ?? "";
     const found = await profileStore.getByUsername(username.value);
-    if (!found || found.userId === request.principal?.userId) {
+    if (!found || found.userId === requesterUserId) {
       sendEmptyList(response, { items: [] });
       return;
     }
-    if (await blockedBetween(request.principal?.userId ?? "", found.userId)) {
+    const pairAllowed = await checkDiscoveryPairAllowed(requesterUserId, found.userId, {
+      blockStore,
+      isBlocked,
+    });
+    if (!pairAllowed) {
       sendEmptyList(response, { items: [] });
       return;
+    }
+    if (userEligibilityLookup) {
+      const [requesterEligible, foundEligible] = await Promise.all([
+        userEligibilityLookup(requesterUserId),
+        userEligibilityLookup(found.userId),
+      ]);
+      if (!requesterEligible || !foundEligible) {
+        sendEmptyList(response, { items: [] });
+        return;
+      }
     }
     sendEmptyList(response, {
       items: [
@@ -710,7 +735,7 @@ export function createApiRouter(options: ApiRouterOptions): Router {
               conversationStore,
               presenceStore,
               blockStore,
-              isBlocked: blockedBetween,
+              isBlocked,
               now: () => currentNow,
             },
             {
@@ -719,7 +744,8 @@ export function createApiRouter(options: ApiRouterOptions): Router {
             },
           );
           for (const target of targets) {
-            if (await blockedBetween(target.peerUserId, userId)) continue;
+            if (await isBilateralBlockActive(target.peerUserId, userId, { blockStore, isBlocked }))
+              continue;
             if (onPresenceUpdated) {
               await onPresenceUpdated(target.presenceEvent, target.peerUserId);
             }
@@ -754,7 +780,7 @@ export function createApiRouter(options: ApiRouterOptions): Router {
         conversationStore,
         presenceStore,
         blockStore,
-        isBlocked: blockedBetween,
+        isBlocked,
         now,
       });
       if (!result.ok) {
@@ -796,7 +822,7 @@ export function createApiRouter(options: ApiRouterOptions): Router {
           conversationStore,
           presenceStore,
           blockStore,
-          isBlocked: blockedBetween,
+          isBlocked,
           now,
         },
       );
@@ -1252,9 +1278,14 @@ export function createApiRouter(options: ApiRouterOptions): Router {
     sendPlaceholder(response);
   });
 
-  // Blocks (DEC-008 §3/§6/§7): private list, 50 max, silent to blocked user.
+  // Blocks (DEC-008 §3/§6/§7, P2-16): private list, 50 max, silent to blocked user.
   router.get("/blocks", auth, read, async (request: PrincipalRequest, response: Response) => {
     if (principalOrDenial(request, response)) return;
+    response.setHeader("Cache-Control", "no-store");
+    if (findOperatorKey(request.query)) {
+      sendSafeError(response, 400, "INVALID_REQUEST", "Invalid query parameters.");
+      return;
+    }
     const limit = validatePageLimit(request.query.limit);
     if (!limit.ok) {
       sendValidationFailure(response, limit);
@@ -1267,6 +1298,11 @@ export function createApiRouter(options: ApiRouterOptions): Router {
   });
   router.post("/blocks", auth, sensitive, async (request: PrincipalRequest, response: Response) => {
     if (principalOrDenial(request, response)) return;
+    response.setHeader("Cache-Control", "no-store");
+    if (findOperatorKey(request.body)) {
+      sendSafeError(response, 400, "INVALID_REQUEST", "Invalid request body.");
+      return;
+    }
     const validated = validateBlockCreate(request.body ?? {});
     if (!validated.ok) {
       sendValidationFailure(response, validated);
@@ -1284,12 +1320,12 @@ export function createApiRouter(options: ApiRouterOptions): Router {
       response.status(429).json(failureEnvelope("RATE_LIMITED", "Block limit reached.", false));
       return;
     }
+    const updatedAt = now().toISOString();
     // Bilateral block immediately clears and masks presence & typing between the pair (DEC-008).
     presenceStore.clearUserTyping(blocker);
     presenceStore.clearUserTyping(result.blockedUserId);
     const sharedConv = await conversationStore.getByPair(blocker, result.blockedUserId);
     if (sharedConv && (onPresenceUpdated || onTypingUpdated)) {
-      const updatedAt = now().toISOString();
       const emitClearPair = async (subjectUserId: string, peerUserId: string) => {
         if (onPresenceUpdated) {
           await onPresenceUpdated(
@@ -1324,6 +1360,19 @@ export function createApiRouter(options: ApiRouterOptions): Router {
         // Block creation stays authoritative even if live socket clear fails.
       }
     }
+    // Blocker-scoped multi-tab sync event (`DEC-008` §6); NEVER emitted to blocked user.
+    if (onBlockStateChanged) {
+      try {
+        await onBlockStateChanged(blocker, {
+          schemaVersion: BLOCK_SCHEMA_VERSION,
+          blockedUserId: result.blockedUserId,
+          blocked: true,
+          updatedAt,
+        });
+      } catch {
+        // Block creation stays authoritative even if live tab sync fails.
+      }
+    }
     response.status(200).json(successEnvelope({ blockedUserId: result.blockedUserId }));
   });
   router.delete(
@@ -1332,7 +1381,73 @@ export function createApiRouter(options: ApiRouterOptions): Router {
     sensitive,
     async (request: PrincipalRequest, response: Response) => {
       if (principalOrDenial(request, response)) return;
-      await blockStore.remove(request.principal?.userId ?? "", request.params.id as string);
+      response.setHeader("Cache-Control", "no-store");
+      const blocker = request.principal?.userId ?? "";
+      const targetUserId = request.params.id as string;
+      const hadBlock = await blockStore.hasBlocked(blocker, targetUserId);
+      await blockStore.remove(blocker, targetUserId);
+      const currentNow = now();
+      const updatedAt = currentNow.toISOString();
+
+      // Blocker-scoped multi-tab sync event (`DEC-008` §6); NEVER emitted to unblocked user.
+      if (hadBlock && onBlockStateChanged) {
+        try {
+          await onBlockStateChanged(blocker, {
+            schemaVersion: BLOCK_SCHEMA_VERSION,
+            blockedUserId: targetUserId,
+            blocked: false,
+            updatedAt,
+          });
+        } catch {
+          // Unblock stays authoritative even if live tab sync fails.
+        }
+      }
+
+      // Restore live presence visibility when the pair is no longer bilaterally blocked
+      // and both participants allow activity sharing (`DEC-008` §3, `FR-PRES-004`).
+      if (hadBlock && onPresenceUpdated) {
+        const stillBlocked = await isBilateralBlockActive(blocker, targetUserId, {
+          blockStore,
+          isBlocked,
+        });
+        if (!stillBlocked) {
+          const sharedConv = await conversationStore.getByPair(blocker, targetUserId);
+          if (sharedConv) {
+            const visibility = await isPresenceVisibleBetween(blocker, targetUserId, {
+              presenceStore,
+              blockStore,
+              isBlocked,
+            });
+            if (visibility.visible) {
+              try {
+                await onPresenceUpdated(
+                  {
+                    schemaVersion: PRESENCE_SCHEMA_VERSION,
+                    conversationId: sharedConv.id,
+                    userId: targetUserId,
+                    status: presenceStore.getRawPresenceStatus(targetUserId, currentNow),
+                    updatedAt,
+                  },
+                  blocker,
+                );
+                await onPresenceUpdated(
+                  {
+                    schemaVersion: PRESENCE_SCHEMA_VERSION,
+                    conversationId: sharedConv.id,
+                    userId: blocker,
+                    status: presenceStore.getRawPresenceStatus(blocker, currentNow),
+                    updatedAt,
+                  },
+                  targetUserId,
+                );
+              } catch {
+                // Unblock remains authoritative even if live presence restore fails.
+              }
+            }
+          }
+        }
+      }
+
       response.status(200).json(successEnvelope({ removed: true }));
     },
   );

@@ -65,6 +65,7 @@ export function ConversationThreadWorkspace({ conversationId }: { conversationId
   const { t, timeZone } = useI18n();
   const [snapshot, setSnapshot] = useState<ConversationThreadSnapshot | null>(null);
   const [notFound, setNotFound] = useState(false);
+  const [peerUnavailable, setPeerUnavailable] = useState(false);
   const controllerRef = useRef<ConversationThreadController | null>(null);
   const workspaceRef = useRef<LocalPreviewWorkspace | null>(null);
 
@@ -96,6 +97,7 @@ export function ConversationThreadWorkspace({ conversationId }: { conversationId
       }
 
       setNotFound(false);
+      setPeerUnavailable(workspace.isPeerUnavailable(conversationId));
       const isOnline = !workspace.isOfflineSimulation();
       instance = new ConversationThreadController({
         accountId: workspace.viewerUserId,
@@ -253,6 +255,16 @@ export function ConversationThreadWorkspace({ conversationId }: { conversationId
     ctrl.setBlockedByViewer(nextBlocked);
   }, [conversationId, snapshot]);
 
+  const handleTogglePeerUnavailable = useCallback(() => {
+    const ctrl = controllerRef.current;
+    const ws = workspaceRef.current;
+    if (!ctrl || !ws) return;
+    const nextUnavailable = !ws.isPeerUnavailable(conversationId);
+    ws.setPeerUnavailable(conversationId, nextUnavailable);
+    setPeerUnavailable(nextUnavailable);
+    void ctrl.refreshPresence();
+  }, [conversationId]);
+
   if (notFound) {
     return (
       <div className="u-stack">
@@ -362,6 +374,11 @@ export function ConversationThreadWorkspace({ conversationId }: { conversationId
               </div>
             </div>
             <div className={threadStyles.threadBadges}>
+              {isBlocked ? (
+                <span className={surface.badge} data-testid="thread-blocked-badge">
+                  {t("blocking.blockerBadge")}
+                </span>
+              ) : null}
               <span
                 className={presenceToneClass(peerStatus)}
                 data-testid="thread-presence-badge"
@@ -454,13 +471,18 @@ export function ConversationThreadWorkspace({ conversationId }: { conversationId
               {t("chatUi.thread.composerLabel")}
             </label>
 
-            {isBlocked ? (
+            {snapshot.blockViewState.mode === "blocked_by_viewer" ? (
+              <div role="alert" data-testid="composer-blocked-notice">
+                <p className={styles.composerError}>{t("chatUi.thread.composerBlockedNotice")}</p>
+                <p className={surface.hint}>{t("blocking.historyReadableNote")}</p>
+              </div>
+            ) : snapshot.blockViewState.mode === "neutral_unavailable" ? (
               <p
                 className={styles.composerError}
                 role="alert"
-                data-testid="composer-blocked-notice"
+                data-testid="composer-unavailable-notice"
               >
-                {t("chatUi.thread.composerBlockedNotice")}
+                {t("chatUi.thread.composerUnavailableNotice")}
               </p>
             ) : snapshot.composeBlockedReason === "reauth_required" ? (
               <p className={styles.composerError} role="alert">
@@ -561,6 +583,11 @@ export function ConversationThreadWorkspace({ conversationId }: { conversationId
               </ActionButton>
               <ActionButton variant="ghost" onClick={handleToggleBlock}>
                 {isBlocked ? t("chatUi.thread.btnUnblock") : t("chatUi.thread.btnToggleBlock")}
+              </ActionButton>
+              <ActionButton variant="ghost" onClick={handleTogglePeerUnavailable}>
+                {peerUnavailable
+                  ? t("chatUi.thread.btnClearPeerUnavailable")
+                  : t("chatUi.thread.btnSimulatePeerUnavailable")}
               </ActionButton>
             </div>
           </section>

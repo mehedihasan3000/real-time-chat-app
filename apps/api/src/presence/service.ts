@@ -10,6 +10,7 @@ import {
   type TypingUpdateEvent,
 } from "@chat/contracts";
 
+import { checkPresenceAndTypingAllowed } from "../access/index.js";
 import type { BlockStore } from "../blocks/store.js";
 import type { ConversationRecord, ConversationStore } from "../conversations/store.js";
 import type { BlockPredicate } from "../profiles/store.js";
@@ -48,20 +49,6 @@ export function toActivityPreferencesView(
   };
 }
 
-async function checkBilateralBlock(
-  userA: string,
-  userB: string,
-  deps: Pick<PresenceServiceDependencies, "blockStore" | "isBlocked">,
-): Promise<boolean> {
-  if (deps.blockStore && (await deps.blockStore.isBlocked(userA, userB))) {
-    return true;
-  }
-  if (deps.isBlocked && (await deps.isBlocked(userA, userB))) {
-    return true;
-  }
-  return false;
-}
-
 /**
  * Evaluates whether `viewerUserId` may observe `peerUserId`'s presence and typing.
  * Bilateral blocks override `activitySharingEnabled` in both directions (`DEC-008`, `FR-PRES-004`).
@@ -76,7 +63,7 @@ export async function isPresenceVisibleBetween(
   if (viewerUserId === peerUserId) {
     return { visible: false, reason: "blocked" };
   }
-  if (await checkBilateralBlock(viewerUserId, peerUserId, deps)) {
+  if (!(await checkPresenceAndTypingAllowed(viewerUserId, peerUserId, deps))) {
     return { visible: false, reason: "blocked" };
   }
   const [peerPref, viewerPref] = await Promise.all([

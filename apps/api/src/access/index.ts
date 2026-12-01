@@ -1,0 +1,15 @@
+export {
+  checkConversationCreateBlock,
+  checkDiscoveryPairAllowed,
+  checkMessageSendBlock,
+  checkPresenceAndTypingAllowed,
+  checkReceiptExchangeAllowed,
+  evaluateBilateralBlock,
+  isBilateralBlockActive,
+  isBlockedByViewerOnly,
+  type BilateralBlockDeps,
+  type BilateralBlockDirection,
+  type BilateralBlockState,
+  type ConversationCreateBlockDecision,
+  type MessageSendBlockDecision,
+} from "./blocking.js";

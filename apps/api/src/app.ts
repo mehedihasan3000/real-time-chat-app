@@ -62,6 +62,10 @@ export interface CreateAppOptions {
     event: import("@chat/contracts").TypingUpdateEvent,
     peerUserId: string,
   ) => Promise<void> | void;
+  onBlockStateChanged?: (
+    blockerUserId: string,
+    event: import("@chat/contracts").BlockStateEvent,
+  ) => Promise<void> | void;
   metrics?: import("./observability/index.js").MetricsRegistry;
   now?: () => Date;
 }
@@ -127,6 +131,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
     presenceStore: options.presenceStore,
     onPresenceUpdated: options.onPresenceUpdated,
     onTypingUpdated: options.onTypingUpdated,
+    onBlockStateChanged: options.onBlockStateChanged,
     metrics,
     now: options.now,
   });

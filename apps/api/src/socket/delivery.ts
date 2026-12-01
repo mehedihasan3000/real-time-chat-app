@@ -1,11 +1,14 @@
 import type { Server as SocketServer, Socket } from "socket.io";
 
 import {
+  BLOCK_CREATED_EVENT,
+  BLOCK_REMOVED_EVENT,
   SOCKET_NAMESPACE,
   conversationRoom,
   isDeviceId,
   successEnvelope,
   userRoom,
+  type BlockStateEvent,
   type ErrorCode,
   type MessageNewEvent,
   type MessageReceiptEvent,
@@ -13,6 +16,7 @@ import {
   type TypingUpdateEvent,
 } from "@chat/contracts";
 
+import { isBilateralBlockActive } from "../access/index.js";
 import { getSessionForSensitive, type SessionLookup } from "../auth/session.js";
 import type { ConversationResource, Principal, ResourceLookup } from "../authz/index.js";
 import type { BlockStore } from "../blocks/store.js";
@@ -128,25 +132,19 @@ export async function publishMessageNew(
     }
   }
 
-  // Defense-in-depth bilateral block check (FR-PRIV-003).
-  if (options.isBlocked) {
-    if (await options.isBlocked(record.senderUserId, recipientUserId)) {
-      return {
-        deliveredSocketCount: 0,
-        skippedSocketCount: 0,
-        blockedOrIneligible: true,
-        event: null,
-      };
-    }
-  } else if (options.blockStore) {
-    if (await options.blockStore.isBlocked(record.senderUserId, recipientUserId)) {
-      return {
-        deliveredSocketCount: 0,
-        skippedSocketCount: 0,
-        blockedOrIneligible: true,
-        event: null,
-      };
-    }
+  // Defense-in-depth server-side bilateral block check (P2-16, FR-PRIV-003).
+  if (
+    await isBilateralBlockActive(record.senderUserId, recipientUserId, {
+      blockStore: options.blockStore,
+      isBlocked: options.isBlocked,
+    })
+  ) {
+    return {
+      deliveredSocketCount: 0,
+      skippedSocketCount: 0,
+      blockedOrIneligible: true,
+      event: null,
+    };
   }
 
   // Revoked recipient devices must not receive new eligible ciphertext (FR-SEC-010, DEC-002).
@@ -247,8 +245,10 @@ export async function publishMessageReceipt(
   }
   const [userA, userB] = conversation.participantIds;
   if (
-    (options.blockStore && (await options.blockStore.isBlocked(userA, userB))) ||
-    (options.isBlocked && (await options.isBlocked(userA, userB)))
+    await isBilateralBlockActive(userA, userB, {
+      blockStore: options.blockStore,
+      isBlocked: options.isBlocked,
+    })
   ) {
     return { emittedSockets: 0, suppressedReason: "blocked" };
   }
@@ -480,5 +480,70 @@ export function createPresenceSocketHooks(io: SocketServer, deps: PresenceSocket
       }
       return { ok: true, suppressBroadcast: true };
     },
+  };
+}
+
+/**
+ * Publish a blocker-scoped `"block:created"` or `"block:removed"` event (`DEC-008` §6,
+ * `P2-16`) strictly to the blocker's own authenticated, verified, active sockets
+ * (`user:<blockerUserId>`).
+ *
+ * Security & privacy invariant: NEVER emits to `event.blockedUserId` or any other
+ * user; the blocked user receives zero block/unblock notifications.
+ */
+export async function publishBlockStateChange(
+  io: SocketServer,
+  blockerUserId: string,
+  event: BlockStateEvent,
+  options: Pick<LiveMessageDeliveryOptions, "sessionLookup" | "now"> = {},
+): Promise<{ deliveredSocketCount: number; skippedSocketCount: number }> {
+  if (!blockerUserId || blockerUserId === event.blockedUserId) {
+    return { deliveredSocketCount: 0, skippedSocketCount: 0 };
+  }
+
+  const eventName = event.blocked ? BLOCK_CREATED_EVENT : BLOCK_REMOVED_EVENT;
+  const now = options.now ?? (() => new Date());
+  const nowMs = now().getTime();
+  const namespace = io.of(SOCKET_NAMESPACE);
+
+  let deliveredSocketCount = 0;
+  let skippedSocketCount = 0;
+
+  for (const socket of namespace.sockets.values() as Iterable<Socket>) {
+    const data = socket.data as DeliverySocketData;
+    const principal = data.principal;
+    // Strict recipient isolation: ONLY blocker's own sockets, never blockedUserId.
+    if (!principal || principal.userId !== blockerUserId) {
+      continue;
+    }
+    if (!principal.emailVerified) {
+      skippedSocketCount += 1;
+      continue;
+    }
+    if (typeof data.tokenExpiresAt === "number" && data.tokenExpiresAt <= nowMs) {
+      skippedSocketCount += 1;
+      continue;
+    }
+    if (options.sessionLookup) {
+      const currentSession = await getSessionForSensitive(options.sessionLookup, principal.sid);
+      if (!currentSession || currentSession.userId !== blockerUserId || currentSession.revoked) {
+        skippedSocketCount += 1;
+        continue;
+      }
+    }
+
+    socket.emit(eventName, successEnvelope(event));
+    deliveredSocketCount += 1;
+  }
+
+  return { deliveredSocketCount, skippedSocketCount };
+}
+
+export function createBlockStatePublisher(
+  io: SocketServer,
+  options: Pick<LiveMessageDeliveryOptions, "sessionLookup" | "now"> = {},
+): (blockerUserId: string, event: BlockStateEvent) => Promise<void> {
+  return async (blockerUserId, event) => {
+    await publishBlockStateChange(io, blockerUserId, event, options);
   };
 }
